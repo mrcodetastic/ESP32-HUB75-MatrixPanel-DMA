@@ -94,8 +94,10 @@ public:
     void set_dma_output_buffer(int buffer_id);
 
 private:
+#if !defined(NO_FLIP_VSYNC_WAIT)
     static bool IRAM_ATTR on_tx_eof(gdma_channel_handle_t chan, gdma_event_data_t *evt, void *user);
     intptr_t get_tail_desc_addr(gdma_link_list_handle_t list) const;
+#endif
 
     void configure_pins(void);
     void configure_parlio_ll(void);
@@ -125,9 +127,11 @@ private:
     int      _active_buffer_id      = 0;
 
     SemaphoreHandle_t _dma_mutex    = nullptr;
-    SemaphoreHandle_t _flip_done    = nullptr;
     portMUX_TYPE      _state_lock   = portMUX_INITIALIZER_UNLOCKED;
+#if !defined(NO_FLIP_VSYNC_WAIT)
+    SemaphoreHandle_t _flip_done    = nullptr;
     intptr_t          _pending_tail = 0;
+#endif
 };
 
 #endif // CONFIG_IDF_TARGET_ESP32P4 || CONFIG_IDF_TARGET_ESP32S31

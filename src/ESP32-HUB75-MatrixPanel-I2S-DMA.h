@@ -56,6 +56,9 @@
 
 // #define NO_CIE1931
 
+/* Do NOT block in flipDMABuffer() waiting for DMA frame-end (VSYNC/EOF) handover */
+// #define NO_FLIP_VSYNC_WAIT
+
 /* Physical / Chained HUB75 RGB panel pixel WIDTH and HEIGHT.
  *
  * Tested with 64x32 and 64x64 RGB panels. To chain two or more horizontally 
@@ -456,9 +459,12 @@ public:
     static uint16_t color565(uint8_t r, uint8_t g, uint8_t b); 
     static void color565to888(const uint16_t color, uint8_t &r, uint8_t &g, uint8_t &b);
 
-    // Drawing and flipping have a single task owner; across all backends a running
-    // flip blocks until the hardware has transitioned onto the new chain so the old
-    // framebuffer is safe to draw into. Do not call from an ISR.
+    // Drawing and flipping have a single task owner. By default across all
+    // backends (ESP32, S2, S3, P4/S31), a running flip blocks until DMA finishes
+    // transitioning onto the new chain so the old framebuffer is safe to draw
+    // into without tearing. Define -DNO_FLIP_VSYNC_WAIT to return immediately
+    // after relinking descriptors (legacy non-blocking behavior). Do not call
+    // from an ISR.
     inline void flipDMABuffer() {
         if (!m_cfg.double_buff) {
 			ESP_LOGW("MatrixPanel_I2S_DMA", "Requested buffer change, but double buffering not enabled.");     

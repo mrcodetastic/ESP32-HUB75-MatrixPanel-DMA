@@ -40,10 +40,12 @@ Bus_Parallel16::Bus_Parallel16()
 Bus_Parallel16::~Bus_Parallel16()
 {
     release();
+#if !defined(NO_FLIP_VSYNC_WAIT)
     if (_flip_done) {
         vSemaphoreDelete(_flip_done);
         _flip_done = nullptr;
     }
+#endif
     if (_dma_mutex) {
         vSemaphoreDelete(_dma_mutex);
         _dma_mutex = nullptr;
@@ -116,6 +118,7 @@ void Bus_Parallel16::sync_payload_for_dma(void)
     memoryFence();
 }
 
+#if !defined(NO_FLIP_VSYNC_WAIT)
 intptr_t Bus_Parallel16::get_tail_desc_addr(gdma_link_list_handle_t list) const
 {
     if (!list || _dmadesc_count == 0) return 0;
@@ -127,6 +130,7 @@ intptr_t Bus_Parallel16::get_tail_desc_addr(gdma_link_list_handle_t list) const
     return static_cast<intptr_t>(gdma_link_get_head_addr(list) + (_dmadesc_last * kAlignedItemBytes));
 #endif
 }
+#endif
 
 /**
  * @brief Configure the low-level PARLIO peripheral clock and settings.
@@ -183,8 +187,12 @@ bool Bus_Parallel16::init(void)
     ESP_LOGI(TAG, "Initializing PARLIO Low-Level Bus...");
 
     if (!_dma_mutex) _dma_mutex = xSemaphoreCreateMutex();
+#if !defined(NO_FLIP_VSYNC_WAIT)
     if (!_flip_done) _flip_done = xSemaphoreCreateBinary();
     if (!_dma_mutex || !_flip_done) {
+#else
+    if (!_dma_mutex) {
+#endif
         ESP_LOGE(TAG, "Failed to allocate PARLIO DMA synchronization objects");
         return false;
     }
@@ -229,6 +237,7 @@ bool Bus_Parallel16::init(void)
         return false;
     }
 
+#if !defined(NO_FLIP_VSYNC_WAIT)
     static gdma_tx_event_callbacks_t tx_cbs = {
         .on_trans_eof = on_tx_eof,
     };
@@ -240,6 +249,7 @@ bool Bus_Parallel16::init(void)
         _gdma_channel = nullptr;
         return false;
     }
+#endif
 
     size_t internal_align = 0, external_align = 0;
     gdma_get_alignment_constraints(_gdma_channel, &internal_align, &external_align);
@@ -369,7 +379,9 @@ void Bus_Parallel16::create_dma_desc_link(void *data, size_t size, bool dmadesc_
     mount.buffer = data;
     mount.buffer_alignment = _dma_buffer_alignment;
     mount.length = size;
+#if !defined(NO_FLIP_VSYNC_WAIT)
     mount.flags.mark_eof = is_last ? 1 : 0;
+#endif
 
     int last_mounted = -1;
     esp_err_t ret = gdma_link_mount_buffers(target_list, (int)*current_idx, &mount, 1, &last_mounted);
@@ -466,18 +478,21 @@ void Bus_Parallel16::dma_transfer_stop()
 
     portENTER_CRITICAL(&_state_lock);
     _is_transmitting = false;
+#if !defined(NO_FLIP_VSYNC_WAIT)
     if (_pending_tail != 0) {
         _pending_tail = 0;
         xSemaphoreGive(_flip_done);
     }
+#endif
     portEXIT_CRITICAL(&_state_lock);
 
     xSemaphoreGive(_dma_mutex);
 }
 
 /**
- * @brief Select the active output buffer for double-buffered rendering and wait
- *        until GDMA completes a sweep of the new target buffer (matching ESP32-S3).
+ * @brief Select the active output buffer for double-buffered rendering.
+ *        Unless NO_FLIP_VSYNC_WAIT is defined, waits until GDMA completes
+ *        a sweep of the new target buffer (matching ESP32-S3).
  * @param buffer_id Target buffer ID (0 or 1).
  */
 void Bus_Parallel16::set_dma_output_buffer(int buffer_id)
@@ -490,9 +505,11 @@ void Bus_Parallel16::set_dma_output_buffer(int buffer_id)
     const int target_id = (buffer_id == 1) ? 1 : 0;
     gdma_link_list_handle_t target_list = (target_id == 1) ? _gdma_link_list_b : _gdma_link_list_a;
     gdma_link_list_handle_t other_list  = (target_id == 1) ? _gdma_link_list_a : _gdma_link_list_b;
+#if !defined(NO_FLIP_VSYNC_WAIT)
     const intptr_t target_tail = get_tail_desc_addr(target_list);
 
     while (xSemaphoreTake(_flip_done, 0) == pdTRUE) {}
+#endif
 
     // Restore target self-loop before linking the previous chain across to target
     esp_err_t ret = gdma_link_concat(target_list, (int)_dmadesc_last, target_list, 0);
@@ -504,15 +521,19 @@ void Bus_Parallel16::set_dma_output_buffer(int buffer_id)
     sync_payload_for_dma();
 
     portENTER_CRITICAL(&_state_lock);
+#if !defined(NO_FLIP_VSYNC_WAIT)
     const bool wait = _is_transmitting && (_active_buffer_id != target_id);
+#endif
     _active_buffer_id = target_id;
 
     ret = gdma_link_concat(other_list, (int)_dmadesc_last, target_list, 0);
     sync_payload_for_dma();
 
+#if !defined(NO_FLIP_VSYNC_WAIT)
     if (ret == ESP_OK && wait) {
         _pending_tail = target_tail;
     }
+#endif
     portEXIT_CRITICAL(&_state_lock);
     xSemaphoreGive(_dma_mutex);
 
@@ -522,11 +543,14 @@ void Bus_Parallel16::set_dma_output_buffer(int buffer_id)
         return;
     }
 
+#if !defined(NO_FLIP_VSYNC_WAIT)
     if (wait) {
         while (xSemaphoreTake(_flip_done, portMAX_DELAY) != pdTRUE) {}
     }
+#endif
 }
 
+#if !defined(NO_FLIP_VSYNC_WAIT)
 bool IRAM_ATTR Bus_Parallel16::on_tx_eof(gdma_channel_handle_t, gdma_event_data_t *evt, void *user)
 {
     auto *self = static_cast<Bus_Parallel16 *>(user);
@@ -539,5 +563,6 @@ bool IRAM_ATTR Bus_Parallel16::on_tx_eof(gdma_channel_handle_t, gdma_event_data_
     portEXIT_CRITICAL_ISR(&self->_state_lock);
     return woken == pdTRUE;
 }
+#endif
 
 #endif // CONFIG_IDF_TARGET_ESP32P4 || CONFIG_IDF_TARGET_ESP32S31

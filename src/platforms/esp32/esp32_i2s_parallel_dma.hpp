@@ -134,7 +134,9 @@ i2s_dev_t* getDev();
   
   private:
 
+#if !defined(NO_FLIP_VSYNC_WAIT)
     static void IRAM_ATTR on_i2s_eof_isr(void* arg);
+#endif
 
     void _init_pins() { };    
 
@@ -153,11 +155,13 @@ i2s_dev_t* getDev();
 
     volatile i2s_dev_t* _dev = nullptr;
 
-    intr_handle_t     _intr_handle  = nullptr;
     SemaphoreHandle_t _dma_mutex    = nullptr;
-    SemaphoreHandle_t _flip_done    = nullptr;
     portMUX_TYPE      _state_lock   = portMUX_INITIALIZER_UNLOCKED;
+#if !defined(NO_FLIP_VSYNC_WAIT)
+    intr_handle_t     _intr_handle  = nullptr;
+    SemaphoreHandle_t _flip_done    = nullptr;
     HUB75_DMA_DESCRIPTOR_T* _pending_tail = nullptr;
+#endif
     HUB75_DMA_DESCRIPTOR_T* _active_head  = nullptr;
     bool              _running      = false;
 

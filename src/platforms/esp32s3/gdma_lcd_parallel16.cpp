@@ -58,7 +58,9 @@
       gdma_disconnect(dma_chan);
       gdma_del_channel(dma_chan);
     }
+#if !defined(NO_FLIP_VSYNC_WAIT)
     if (_flip_done) vSemaphoreDelete(_flip_done);
+#endif
     if (_dma_mutex) vSemaphoreDelete(_dma_mutex);
   }
 
@@ -70,8 +72,12 @@
     // FreeRTOS allocates these objects in internal RAM, including when DMA
     // payloads live in PSRAM. Both are retained across descriptor reallocations.
     if (!_dma_mutex) _dma_mutex = xSemaphoreCreateMutex();
+#if !defined(NO_FLIP_VSYNC_WAIT)
     if (!_flip_done) _flip_done = xSemaphoreCreateBinary();
     if (!_dma_mutex || !_flip_done) {
+#else
+    if (!_dma_mutex) {
+#endif
       ESP_LOGE(TAG, "Failed to allocate DMA synchronization objects");
       return false;
     }
@@ -243,8 +249,9 @@
     };
     gdma_apply_strategy(dma_chan, &strategy_config);
 
-    // SRAM double buffering needs EOF confirmation too. Register before start,
-    // regardless of where the framebuffer payloads were allocated.
+#if !defined(NO_FLIP_VSYNC_WAIT) || defined(HUB75_S3_PSRAM_WATCHDOG)
+    // SRAM double buffering needs EOF confirmation too (unless NO_FLIP_VSYNC_WAIT
+    // is defined), and the PSRAM watchdog relies on EOF heartbeats.
     static gdma_tx_event_callbacks_t tx_cbs = {
       .on_trans_eof = on_tx_eof,
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0) && defined(HUB75_S3_PSRAM_WATCHDOG)
@@ -257,8 +264,9 @@
       gdma_disconnect(dma_chan);
       gdma_del_channel(dma_chan);
       dma_chan = nullptr;
-      return false; // Never run a flip waiter without its completion interrupt.
+      return false; // Never run a flip waiter or watchdog without its interrupt.
     }
+#endif
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 3, 0)
     gdma_transfer_config_t transfer_config = {
@@ -456,10 +464,12 @@
     // Restart, if requested later, uses _active_head (the requested buffer).
     portENTER_CRITICAL(&_state_lock);
     _running = false;
+#if !defined(NO_FLIP_VSYNC_WAIT)
     if (_pending_tail) {
       _pending_tail = nullptr;
       xSemaphoreGive(_flip_done);
     }
+#endif
     portEXIT_CRITICAL(&_state_lock);
     xSemaphoreGive(_dma_mutex);
   }
@@ -475,22 +485,29 @@
     auto *previous = back_buffer_id ? _dmadesc_a : _dmadesc_b;
     auto *target_tail = &target[_dmadesc_count - 1];
 
+#if !defined(NO_FLIP_VSYNC_WAIT)
     // Single drawing/flip producer, including at the MatrixPanel layer. Drain
     // a prior stop/EOF token before arming this request, never after publication.
     while (xSemaphoreTake(_flip_done, 0) == pdTRUE) {}
+#endif
     portENTER_CRITICAL(&_state_lock);
+#if !defined(NO_FLIP_VSYNC_WAIT)
     configASSERT(_pending_tail == nullptr);
     const bool wait = _running && _active_head != target;
+#endif
     _active_head = target; // Recovery must restart at the requested chain.
     // Descriptors are uncached internal DMA RAM. Restore the target self-loop
     // BEFORE publishing the old chain's cross-link, with hardware write barriers.
     __atomic_store_n(&target_tail->next, target, __ATOMIC_RELEASE);
     __atomic_store_n(&previous[_dmadesc_count - 1].next, target, __ATOMIC_RELEASE);
     __sync_synchronize();
+#if !defined(NO_FLIP_VSYNC_WAIT)
     if (wait) _pending_tail = target_tail;
+#endif
     portEXIT_CRITICAL(&_state_lock);
     xSemaphoreGive(_dma_mutex);
 
+#if !defined(NO_FLIP_VSYNC_WAIT)
     if (wait) {
       // Not the first arbitrary EOF: an old-chain EOF can be late, or its next
       // link may have been prefetched. Only EOF at the TARGET tail proves that
@@ -498,10 +515,12 @@
       // No unsafe timeout: stop or PSRAM recovery can unblock a stalled flip.
       while (xSemaphoreTake(_flip_done, portMAX_DELAY) != pdTRUE) {}
     }
+#endif
   }
 
+#if !defined(NO_FLIP_VSYNC_WAIT) || defined(HUB75_S3_PSRAM_WATCHDOG)
   /**
-   * @brief GDMA TX EOF ISR callback. Acts as a per-frame heartbeat.
+   * @brief GDMA TX EOF ISR callback. Acts as a per-frame heartbeat and flip completion signal.
    *
    * The return value requests a task yield; it does NOT stop the DMA channel.
    */
@@ -513,13 +532,18 @@
 #if defined(HUB75_S3_PSRAM_WATCHDOG)
     self->_eof_count++;
 #endif
+#if !defined(NO_FLIP_VSYNC_WAIT)
     if (self->_pending_tail && evt->tx_eof_desc_addr == (intptr_t)self->_pending_tail) {
       self->_pending_tail = nullptr;
       xSemaphoreGiveFromISR(self->_flip_done, &woken);
     }
+#else
+    (void)evt;
+#endif
     portEXIT_CRITICAL_ISR(&self->_state_lock);
     return woken == pdTRUE;
   }
+#endif
 
 #if defined(HUB75_S3_PSRAM_WATCHDOG)
   /**
