@@ -34,8 +34,15 @@ Contributors:
 
 #include <sys/types.h>
 #include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <esp_attr.h>
+#include <esp_intr_alloc.h>
 #include <rom/lldesc.h>
 #include <rom/gpio.h>
+#include <soc/soc.h>
+#if __has_include(<soc/interrupts.h>)
+#include <soc/interrupts.h>
+#endif
 #include <esp_idf_version.h>
 
 #if (ESP_IDF_VERSION_MAJOR >= 5) || __has_include(<driver/i2s_types.h>)
@@ -61,7 +68,6 @@ Contributors:
 
 //----------------------------------------------------------------------------
 
-void IRAM_ATTR irq_hndlr(void* arg);
 i2s_dev_t* getDev();
 
 //----------------------------------------------------------------------------
@@ -73,6 +79,8 @@ i2s_dev_t* getDev();
     {
 
     }
+
+    ~Bus_Parallel16();
 
     struct config_t
     {
@@ -126,12 +134,13 @@ i2s_dev_t* getDev();
   
   private:
 
+    static void IRAM_ATTR on_i2s_eof_isr(void* arg);
+
     void _init_pins() { };    
 
     config_t _cfg;
 
     bool    _double_dma_buffer  = false;
-    //bool    _dmadesc_a_active   = true;
 
     uint32_t _dmadesc_count  = 0;   // number of dma decriptors
     uint32_t _dmadesc_last   = 0;
@@ -142,13 +151,14 @@ i2s_dev_t* getDev();
     HUB75_DMA_DESCRIPTOR_T* _dmadesc_a = nullptr;
     HUB75_DMA_DESCRIPTOR_T* _dmadesc_b = nullptr; 
 
-/*
-    HUB75_DMA_DESCRIPTOR_T* _dmadesc_blank = nullptr;     
-    uint16_t                _blank_data[1024] = {0};
-*/
+    volatile i2s_dev_t* _dev = nullptr;
 
-    volatile i2s_dev_t* _dev;
-    
-    
+    intr_handle_t     _intr_handle  = nullptr;
+    SemaphoreHandle_t _dma_mutex    = nullptr;
+    SemaphoreHandle_t _flip_done    = nullptr;
+    portMUX_TYPE      _state_lock   = portMUX_INITIALIZER_UNLOCKED;
+    HUB75_DMA_DESCRIPTOR_T* _pending_tail = nullptr;
+    HUB75_DMA_DESCRIPTOR_T* _active_head  = nullptr;
+    bool              _running      = false;
 
   };

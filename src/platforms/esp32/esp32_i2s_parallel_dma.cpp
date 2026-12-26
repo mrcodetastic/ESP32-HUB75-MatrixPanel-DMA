@@ -107,6 +107,23 @@ void Bus_Parallel16::config(const config_t& cfg)
     _dev = getDev();
 }
 
+Bus_Parallel16::~Bus_Parallel16()
+{
+    release();
+    if (_intr_handle) {
+      esp_intr_free(_intr_handle);
+      _intr_handle = nullptr;
+    }
+    if (_flip_done) {
+      vSemaphoreDelete(_flip_done);
+      _flip_done = nullptr;
+    }
+    if (_dma_mutex) {
+      vSemaphoreDelete(_dma_mutex);
+      _dma_mutex = nullptr;
+    }
+}
+
 /**
  * @brief Initializes the I2S peripheral parallel LCD mode, clock prescalers, and DMA engine.
  */
@@ -118,6 +135,13 @@ bool Bus_Parallel16::init(void)
       ESP_LOGE(TAG, "Error: Parallel bus width must be configured to 16 bits!");
       return false;
     }   
+
+    if (!_dma_mutex) _dma_mutex = xSemaphoreCreateMutex();
+    if (!_flip_done) _flip_done = xSemaphoreCreateBinary();
+    if (!_dma_mutex || !_flip_done) {
+      ESP_LOGE(TAG, "Failed to allocate I2S DMA synchronization objects");
+      return false;
+    }
 
     auto dev = _dev;
     volatile int iomux_signal_base;
@@ -311,14 +335,34 @@ bool Bus_Parallel16::init(void)
     dev->conf1.tx_stop_en = 0; 
     dev->timing.val = 0;
 
+    // Mask and clear all I2S interrupts; out_eof is armed on demand during double-buffer flips
+    dev->int_ena.val = 0;
+    dev->int_clr.val = ~0U;
+
+    if (!_intr_handle) {
+#if defined (CONFIG_IDF_TARGET_ESP32S2)
+      const int intr_src = ETS_I2S0_INTR_SOURCE;
+#else
+      const int intr_src = (ESP32_I2S_DEVICE == I2S_NUM_0) ? ETS_I2S0_INTR_SOURCE : ETS_I2S1_INTR_SOURCE;
+#endif
+      esp_err_t err = esp_intr_alloc(intr_src, ESP_INTR_FLAG_IRAM, on_i2s_eof_isr, this, &_intr_handle);
+      if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to register I2S EOF ISR: %s", esp_err_to_name(err));
+        return false;
+      }
+    }
+
     return true;
 }
 
 /**
- * @brief Frees allocated descriptor arrays in DMA memory.
+ * @brief Frees allocated descriptor arrays in DMA memory while keeping channel/sync handles.
  */
 void Bus_Parallel16::release(void)
 {
+    dma_transfer_stop();
+    _active_head = nullptr;
+
     if (_dmadesc_a) {
       heap_caps_free(_dmadesc_a);
       _dmadesc_a = nullptr;
@@ -425,12 +469,28 @@ void Bus_Parallel16::create_dma_desc_link(void *data, size_t size, bool dmadesc_
  */
 void Bus_Parallel16::dma_transfer_start()
 {
+    if (!_dev || !_dmadesc_a || !_dma_mutex) return;
+    xSemaphoreTake(_dma_mutex, portMAX_DELAY);
+    portENTER_CRITICAL(&_state_lock);
+    if (_running) {
+      portEXIT_CRITICAL(&_state_lock);
+      xSemaphoreGive(_dma_mutex);
+      return;
+    }
+    if (_active_head == nullptr) {
+      _active_head = &_dmadesc_a[0];
+    }
+    _running = true;
+    portEXIT_CRITICAL(&_state_lock);
+
     auto dev = _dev;
-    dev->lc_conf.val = I2S_OUT_DATA_BURST_EN | I2S_OUTDSCR_BURST_EN; // Enable burst transfers
-    dev->out_link.addr = (uint32_t)_dmadesc_a;                      // Point descriptor link to Buffer A
+    // Preserve I2S_OUT_EOF_MODE (bit 8) so EOF fires after the FIFO pops the payload
+    dev->lc_conf.val = I2S_OUT_DATA_BURST_EN | I2S_OUTDSCR_BURST_EN | I2S_OUT_EOF_MODE;
+    dev->out_link.addr = (uint32_t)_active_head;
     dev->out_link.stop  = 0; 
     dev->out_link.start = 1;
     dev->conf.tx_start  = 1;
+    xSemaphoreGive(_dma_mutex);
 }
 
 /**
@@ -438,25 +498,82 @@ void Bus_Parallel16::dma_transfer_start()
  */
 void Bus_Parallel16::dma_transfer_stop()
 {
-    auto dev = _dev;
-    dev->out_link.stop = 1;
-    dev->out_link.start = 0;
-    dev->conf.tx_start = 0;
+    if (!_dma_mutex) return;
+    xSemaphoreTake(_dma_mutex, portMAX_DELAY);
+    if (_dev) {
+      _dev->out_link.stop = 1;
+      _dev->out_link.start = 0;
+      _dev->conf.tx_start = 0;
+      _dev->int_ena.out_eof = 0;
+      _dev->int_clr.out_eof = 1;
+    }
+    portENTER_CRITICAL(&_state_lock);
+    _running = false;
+    if (_pending_tail) {
+      _pending_tail = nullptr;
+      xSemaphoreGive(_flip_done);
+    }
+    portEXIT_CRITICAL(&_state_lock);
+    xSemaphoreGive(_dma_mutex);
 }
 
 /**
- * @brief Selects the circular DMA chain for the requested output buffer.
+ * @brief Selects the circular DMA chain for the requested output buffer and blocks
+ *        until the hardware finishes a full sweep of the target chain (matching ESP32-S3).
  */
 void Bus_Parallel16::set_dma_output_buffer(int buffer_id)
 {
-    if (buffer_id == 1) { 
-      // Point EOF of Buffer B to repeat Buffer B, and transition Buffer A's EOF over to Buffer B
-      _dmadesc_b[_dmadesc_last].qe.stqe_next = (lldesc_t*)&_dmadesc_b[0];	  
-      _dmadesc_a[_dmadesc_last].qe.stqe_next = (lldesc_t*)&_dmadesc_b[0]; 
-    } else { 
-      // Point EOF of Buffer A to repeat Buffer A, and transition Buffer B's EOF over to Buffer A
-      _dmadesc_a[_dmadesc_last].qe.stqe_next = (lldesc_t*)&_dmadesc_a[0];
-      _dmadesc_b[_dmadesc_last].qe.stqe_next = (lldesc_t*)&_dmadesc_a[0]; 
+    if (!_double_dma_buffer || !_dmadesc_a || !_dmadesc_b || !_dmadesc_count || !_dma_mutex) return;
+
+    xSemaphoreTake(_dma_mutex, portMAX_DELAY);
+    auto *target   = (buffer_id == 1) ? _dmadesc_b : _dmadesc_a;
+    auto *previous = (buffer_id == 1) ? _dmadesc_a : _dmadesc_b;
+    auto *target_tail = &target[_dmadesc_last];
+
+    while (xSemaphoreTake(_flip_done, 0) == pdTRUE) {}
+
+    portENTER_CRITICAL(&_state_lock);
+    const bool wait = _running && _active_head != target;
+    _active_head = target;
+
+    // Restore target self-loop before linking the old chain's tail across to target
+    __atomic_store_n(&target_tail->qe.stqe_next, target, __ATOMIC_RELEASE);
+    __atomic_store_n(&previous[_dmadesc_last].qe.stqe_next, target, __ATOMIC_RELEASE);
+    __sync_synchronize();
+
+    if (wait) {
+      _pending_tail = target_tail;
+      _dev->int_clr.out_eof = 1;
+      _dev->int_ena.out_eof = 1;
+    }
+    portEXIT_CRITICAL(&_state_lock);
+    xSemaphoreGive(_dma_mutex);
+
+    if (wait) {
+      while (xSemaphoreTake(_flip_done, portMAX_DELAY) != pdTRUE) {}
+    }
+}
+
+void IRAM_ATTR Bus_Parallel16::on_i2s_eof_isr(void* arg)
+{
+    auto *self = static_cast<Bus_Parallel16*>(arg);
+    volatile i2s_dev_t *dev = self->_dev;
+    if (!dev || !dev->int_st.out_eof) return;
+
+    const uint32_t eof_addr = dev->out_eof_des_addr;
+    dev->int_clr.out_eof = 1;
+
+    BaseType_t woken = pdFALSE;
+    portENTER_CRITICAL_ISR(&self->_state_lock);
+    if (self->_pending_tail && eof_addr == reinterpret_cast<uint32_t>(self->_pending_tail)) {
+      self->_pending_tail = nullptr;
+      dev->int_ena.out_eof = 0;
+      xSemaphoreGiveFromISR(self->_flip_done, &woken);
+    }
+    portEXIT_CRITICAL_ISR(&self->_state_lock);
+
+    if (woken == pdTRUE) {
+      portYIELD_FROM_ISR();
     }
 }
 

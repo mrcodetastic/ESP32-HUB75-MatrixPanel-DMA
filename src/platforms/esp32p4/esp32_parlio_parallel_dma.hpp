@@ -13,10 +13,13 @@
 
 // FreeRTOS & Core ESP System Headers
 #include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#include <esp_attr.h>
 #include <esp_cache.h>
 #include <esp_clk_tree.h>
 #include <esp_err.h>
 #include <esp_heap_caps.h>
+#include <esp_idf_version.h>
 #include <esp_log.h>
 #include <esp_system.h>
 
@@ -91,6 +94,9 @@ public:
     void set_dma_output_buffer(int buffer_id);
 
 private:
+    static bool IRAM_ATTR on_tx_eof(gdma_channel_handle_t chan, gdma_event_data_t *evt, void *user);
+    intptr_t get_tail_desc_addr(gdma_link_list_handle_t list) const;
+
     void configure_pins(void);
     void configure_parlio_ll(void);
     void dma_bus_deinit(void);
@@ -117,6 +123,11 @@ private:
 
     bool     _is_transmitting       = false;
     int      _active_buffer_id      = 0;
+
+    SemaphoreHandle_t _dma_mutex    = nullptr;
+    SemaphoreHandle_t _flip_done    = nullptr;
+    portMUX_TYPE      _state_lock   = portMUX_INITIALIZER_UNLOCKED;
+    intptr_t          _pending_tail = 0;
 };
 
 #endif // CONFIG_IDF_TARGET_ESP32P4 || CONFIG_IDF_TARGET_ESP32S31

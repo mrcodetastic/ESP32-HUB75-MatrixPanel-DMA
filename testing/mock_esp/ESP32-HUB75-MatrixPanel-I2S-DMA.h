@@ -174,6 +174,14 @@ public:
 	static uint16_t color565(uint8_t r, uint8_t g, uint8_t b) {
 		return static_cast<uint16_t>(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
 	}
+	static void color565to888(const uint16_t color, uint8_t &r, uint8_t &g, uint8_t &b) {
+		r = (color >> 8) & 0xf8;
+		g = (color >> 3) & 0xfc;
+		b = static_cast<uint8_t>(color << 3);
+		r |= r >> 5;
+		g |= g >> 6;
+		b |= b >> 5;
+	}
 
 	std::vector<DrawnPixel> drawn;
 

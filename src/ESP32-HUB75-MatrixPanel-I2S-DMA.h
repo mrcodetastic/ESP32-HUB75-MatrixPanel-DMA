@@ -11,6 +11,10 @@
 #include <esp_log.h>
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
+#if defined(ESP_PLATFORM)
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
+#endif
 
 // #include <Arduino.h>
 #include "platforms/platform_detect.hpp"
@@ -370,6 +374,12 @@ public:
     bool begin();
     virtual ~MatrixPanel_I2S_DMA() {
         dma_bus.release();
+#if defined(ESP_PLATFORM)
+        if (m_buffer_lock) {
+            vSemaphoreDelete(m_buffer_lock);
+            m_buffer_lock = nullptr;
+        }
+#endif
     }
 
     bool begin(int r1, int g1 = G1_PIN_DEFAULT, int b1 = B1_PIN_DEFAULT, int r2 = R2_PIN_DEFAULT, int g2 = G2_PIN_DEFAULT, int b2 = B2_PIN_DEFAULT, int a = A_PIN_DEFAULT, int b = B_PIN_DEFAULT, int c = C_PIN_DEFAULT, int d = D_PIN_DEFAULT, int e = E_PIN_DEFAULT, int lat = LAT_PIN_DEFAULT, int oe = OE_PIN_DEFAULT, int clk = CLK_PIN_DEFAULT);
@@ -446,19 +456,24 @@ public:
     static uint16_t color565(uint8_t r, uint8_t g, uint8_t b); 
     static void color565to888(const uint16_t color, uint8_t &r, uint8_t &g, uint8_t &b);
 
-    // Drawing and flipping must have a single task owner. On ESP32-S3 a running
-    // flip blocks until the old framebuffer is no longer referenced by GDMA;
-    // only then may it become the draw buffer. Other backends retain their own
-    // handover semantics. Do not call from an ISR.
+    // Drawing and flipping have a single task owner; across all backends a running
+    // flip blocks until the hardware has transitioned onto the new chain so the old
+    // framebuffer is safe to draw into. Do not call from an ISR.
     inline void flipDMABuffer() {
         if (!m_cfg.double_buff) {
 			ESP_LOGW("MatrixPanel_I2S_DMA", "Requested buffer change, but double buffering not enabled.");     
 			return;
 		}
+#if defined(ESP_PLATFORM)
+        if (m_buffer_lock) xSemaphoreTake(m_buffer_lock, portMAX_DELAY);
+#endif
         flushFrameBufferCache(fb);
         dma_bus.set_dma_output_buffer(back_buffer_id);
         back_buffer_id = back_buffer_id ^ 1;
-        fb = &frame_buffer[back_buffer_id];  
+        fb = &frame_buffer[back_buffer_id];
+#if defined(ESP_PLATFORM)
+        if (m_buffer_lock) xSemaphoreGive(m_buffer_lock);
+#endif
     }
 
     void setBrightness(const uint8_t b) {
@@ -466,11 +481,20 @@ public:
             ESP_LOGI("setBrightness()", "Tried to set output brightness before begin()");
             return;
         }
+#if defined(ESP_PLATFORM)
+        if (m_buffer_lock) xSemaphoreTake(m_buffer_lock, portMAX_DELAY);
+#endif
         brightness = b;
-        setBrightnessOE(b, 0);
         if (m_cfg.double_buff) {
-            setBrightnessOE(b, 1);
+            const int active_back = back_buffer_id;
+            setBrightnessOE(b, active_back);
+            setBrightnessOE(b, active_back ^ 1);
+        } else {
+            setBrightnessOE(b, 0);
         }
+#if defined(ESP_PLATFORM)
+        if (m_buffer_lock) xSemaphoreGive(m_buffer_lock);
+#endif
     }
 
     void setPanelBrightness(const uint8_t b) { setBrightness(b); }
@@ -492,8 +516,15 @@ public:
     }
 
     void stopDMAoutput() {
-        resetbuffers();
+        // Stop hardware first so any task blocked in flipDMABuffer() unblocks cleanly.
         dma_bus.dma_transfer_stop();
+#if defined(ESP_PLATFORM)
+        if (m_buffer_lock) xSemaphoreTake(m_buffer_lock, portMAX_DELAY);
+#endif
+        resetbuffers();
+#if defined(ESP_PLATFORM)
+        if (m_buffer_lock) xSemaphoreGive(m_buffer_lock);
+#endif
     }
 
     void resumeDMAoutput() {
@@ -610,6 +641,9 @@ private:
 
     bool initialized = false;
     bool config_set = false;
+#if defined(ESP_PLATFORM)
+    SemaphoreHandle_t m_buffer_lock = nullptr;
+#endif
 
 #ifndef NO_CIE1931
     uint16_t lumConvTab[256] = {};
