@@ -35,6 +35,7 @@
 // Data structures and enums
 // ----------------------------------------------------------------------
 
+namespace hub75 {
 /**
  * @brief Lightweight physical/virtual coordinate pair.
  */
@@ -42,6 +43,12 @@ struct VirtualCoords {
 	int16_t x = 0;
 	int16_t y = 0;
 };
+} // namespace hub75
+
+#ifndef HUB75_VIRTUAL_COORDS_DEFINED
+#define HUB75_VIRTUAL_COORDS_DEFINED 1
+using VirtualCoords = hub75::VirtualCoords;
+#endif
 
 /**
  * @brief Physical module and virtual grid dimensions passed to ScanPolicy::map().
@@ -55,6 +62,8 @@ struct PanelGeometry {
 	uint8_t  vmodule_cols;  ///< Number of horizontally tiled panel columns.
 };
 
+#ifndef HUB75_PANEL_CHAIN_TYPE_DEFINED
+#define HUB75_PANEL_CHAIN_TYPE_DEFINED 1
 /**
  * @brief Panel chaining layout across a rectangular grid of modules.
  */
@@ -70,6 +79,7 @@ enum PANEL_CHAIN_TYPE {
 	CHAIN_BOTTOM_LEFT_UP_ZZ, ///< Zigzag (non-inverted rows) starting bottom-left, going up.
 	CHAIN_RUNTIME            ///< Runtime-selectable chain type via setChainType().
 };
+#endif
 
 /**
  * @brief Bitflags controlling FourScanMapping and RuntimeFourScanMapping.
@@ -120,8 +130,8 @@ struct PolicyHolder<Policy, false> {
 	constexpr const Policy& get() const noexcept { return policy; }
 };
 
-static constexpr VirtualCoords applyFourScanMath(
-	VirtualCoords c,
+static constexpr hub75::VirtualCoords applyFourScanMath(
+	hub75::VirtualCoords c,
 	uint16_t panel_res_x,
 	uint16_t panel_res_y,
 	uint16_t pxbase,
@@ -138,11 +148,17 @@ static constexpr VirtualCoords applyFourScanMath(
 	const int q_h    = (half_h >> 1) >= 1 ? (half_h >> 1) : 1;
 
 	const int panel_idx = c.x / eff_w;
-	const int local_x   = c.x % eff_w;
-	const int seg       = local_x / base;
-	int seg_off         = local_x % base;
+	const int local_x   = c.x - (panel_idx * eff_w);
+	int seg             = 0;
+	int seg_off         = local_x;
+	if (pxbase > 0 && base != eff_w) {
+		seg     = local_x / base;
+		seg_off = local_x - (seg * base);
+	}
 
-	const int block = (c.y / q_h) & 1;
+	const int q_idx = c.y / q_h;
+	const int q_rem = c.y - (q_idx * q_h);
+	const int block = q_idx & 1;
 	bool right_half = (block == 0);
 
 	if ((flags & FOUR_SCAN_XOR_SEGMENTS) && ((seg & 1) != 0)) {
@@ -157,17 +173,19 @@ static constexpr VirtualCoords applyFourScanMath(
 		seg_off = (base - 1) - seg_off;
 	}
 
+	const int half_idx = (half_h == (q_h << 1)) ? (q_idx >> 1) : (c.y / half_h);
+
 	c.x = static_cast<int16_t>(
 		panel_idx * (eff_w << 1) +
 		seg * (base << 1) +
 		(right_half ? base : 0) +
 		seg_off);
-	c.y = static_cast<int16_t>((c.y / half_h) * q_h + (c.y % q_h));
+	c.y = static_cast<int16_t>(half_idx * q_h + q_rem);
 	return c;
 }
 
-static constexpr VirtualCoords applyEightScanMath(
-	VirtualCoords c,
+static constexpr hub75::VirtualCoords applyEightScanMath(
+	hub75::VirtualCoords c,
 	uint16_t panel_res_x,
 	uint16_t panel_res_y,
 	uint16_t pxbase,
@@ -184,11 +202,16 @@ static constexpr VirtualCoords applyEightScanMath(
 	const int band_h = (half_h >> 2) >= 1 ? (half_h >> 2) : 1;
 
 	const int panel_idx = c.x / eff_w;
-	const int local_x   = c.x % eff_w;
-	const int seg       = local_x / base;
-	int seg_off         = local_x % base;
+	const int local_x   = c.x - (panel_idx * eff_w);
+	int seg             = 0;
+	int seg_off         = local_x;
+	if (pxbase > 0 && base != eff_w) {
+		seg     = local_x / base;
+		seg_off = local_x - (seg * base);
+	}
 
-	int slot = (c.y / band_h) & 3;
+	const int band_idx = c.y / band_h;
+	int slot = band_idx & 3;
 	if (flags & EIGHT_SCAN_REVERSE_BANDS) {
 		slot = 3 - slot;
 	}
@@ -200,17 +223,19 @@ static constexpr VirtualCoords applyEightScanMath(
 		seg_off = (base - 1) - seg_off;
 	}
 
-	int row_in_band = c.y % band_h;
+	int row_in_band = c.y - (band_idx * band_h);
 	if (flags & EIGHT_SCAN_INVERT_ROW_IN_BAND) {
 		row_in_band = (band_h - 1) - row_in_band;
 	}
+
+	const int half_idx = (half_h == (band_h << 2)) ? (band_idx >> 2) : (c.y / half_h);
 
 	c.x = static_cast<int16_t>(
 		panel_idx * (eff_w << 2) +
 		seg * (base << 2) +
 		slot * base +
 		seg_off);
-	c.y = static_cast<int16_t>((c.y / half_h) * band_h + row_in_band);
+	c.y = static_cast<int16_t>(half_idx * band_h + row_in_band);
 	return c;
 }
 
@@ -276,7 +301,7 @@ struct ScanPolicyTraits {
  * @brief Default two-scan linear identity mapping (1/8, 1/16 on 32px, 1/32 on 64px).
  */
 struct TwoScanMapping : ScanPolicyTraits<1, 1> {
-	constexpr VirtualCoords map(VirtualCoords coords, const PanelGeometry&) const noexcept {
+	constexpr hub75::VirtualCoords map(hub75::VirtualCoords coords, const PanelGeometry&) const noexcept {
 		return coords;
 	}
 };
@@ -297,7 +322,7 @@ struct FourScanMapping : ScanPolicyTraits<2, 2> {
 	static constexpr uint8_t  flags        = Flags;
 	static constexpr uint16_t panel_height = PanelHeight;
 
-	constexpr VirtualCoords map(VirtualCoords coords, const PanelGeometry& geom) const noexcept {
+	constexpr hub75::VirtualCoords map(hub75::VirtualCoords coords, const PanelGeometry& geom) const noexcept {
 		return hub75_detail::applyFourScanMath(
 			coords, geom.panel_res_x, geom.panel_res_y, PxBase, Flags, PanelHeight);
 	}
@@ -314,7 +339,7 @@ struct FourScan64pxBitSwapMapping : ScanPolicyTraits<2, 2> {
 	static constexpr uint16_t pxbase = PxBase;
 	static constexpr uint8_t  flags  = Flags;
 
-	constexpr VirtualCoords map(VirtualCoords coords, const PanelGeometry& geom) const noexcept {
+	constexpr hub75::VirtualCoords map(hub75::VirtualCoords coords, const PanelGeometry& geom) const noexcept {
 		if ((coords.y & 8) != ((coords.y & 16) >> 1)) {
 			coords.y = static_cast<int16_t>(
 				((coords.y & 0b11000) ^ 0b11000) + (coords.y & 0b11100111));
@@ -340,7 +365,7 @@ struct EightScanMapping : ScanPolicyTraits<4, 4> {
 	static constexpr uint8_t  flags        = Flags;
 	static constexpr uint16_t panel_height = PanelHeight;
 
-	constexpr VirtualCoords map(VirtualCoords coords, const PanelGeometry& geom) const noexcept {
+	constexpr hub75::VirtualCoords map(hub75::VirtualCoords coords, const PanelGeometry& geom) const noexcept {
 		return hub75_detail::applyEightScanMath(
 			coords, geom.panel_res_x, geom.panel_res_y, PxBase, Flags, PanelHeight);
 	}
@@ -365,7 +390,7 @@ struct RuntimeFourScanMapping : ScanPolicyTraits<2, 2> {
 	constexpr RuntimeFourScanMapping() = default;
 	constexpr RuntimeFourScanMapping(const FourScanConfig& cfg) noexcept : config(cfg) {}
 
-	constexpr VirtualCoords map(VirtualCoords coords, const PanelGeometry& geom) const noexcept {
+	constexpr hub75::VirtualCoords map(hub75::VirtualCoords coords, const PanelGeometry& geom) const noexcept {
 		if (config.bitswap_64px) {
 			if ((coords.y & 8) != ((coords.y & 16) >> 1)) {
 				coords.y = static_cast<int16_t>(
@@ -397,7 +422,7 @@ struct RuntimeEightScanMapping : ScanPolicyTraits<4, 4> {
 	constexpr RuntimeEightScanMapping() = default;
 	constexpr RuntimeEightScanMapping(const EightScanConfig& cfg) noexcept : config(cfg) {}
 
-	constexpr VirtualCoords map(VirtualCoords coords, const PanelGeometry& geom) const noexcept {
+	constexpr hub75::VirtualCoords map(hub75::VirtualCoords coords, const PanelGeometry& geom) const noexcept {
 		return hub75_detail::applyEightScanMath(
 			coords, geom.panel_res_x, geom.panel_res_y, config.pxbase, config.flags, config.panel_height);
 	}
@@ -654,8 +679,10 @@ public:
 	// Drawing methods
 	// ------------------------------------------------------------------
 	inline void drawPixel(int16_t x, int16_t y, uint16_t color) {
-		drawScaledPixel(x, y, [this, color](int16_t px, int16_t py) {
-			display->drawPixel(px, py, color);
+		uint8_t r, g, b;
+		MatrixPanel_I2S_DMA::color565to888(color, r, g, b);
+		drawScaledPixel(x, y, [this, r, g, b](int16_t px, int16_t py) {
+			display->drawPixelRGB888(px, py, r, g, b);
 		});
 	}
 
@@ -763,26 +790,18 @@ public:
 	// ------------------------------------------------------------------
 	// Coordinate Transformation Pipeline (pure & stateless)
 	// ------------------------------------------------------------------
+	using Coords = hub75::VirtualCoords;
+
 	/**
 	 * @brief Map an unscaled rotated virtual coordinate to a physical/DMA coordinate.
 	 * @return {-1, -1} if out of bounds.
 	 */
-	[[nodiscard]] inline VirtualCoords getCoords(int16_t virt_x, int16_t virt_y) const noexcept {
+	[[nodiscard]] inline Coords getCoords(int16_t virt_x, int16_t virt_y) const noexcept {
 		if (virt_x < 0 || virt_x >= static_cast<int32_t>(_raw_res_x) ||
 		    virt_y < 0 || virt_y >= static_cast<int32_t>(_raw_res_y)) {
-			return VirtualCoords{-1, -1};
+			return Coords{-1, -1};
 		}
-
-		// 1) Runtime rotation -> unrotated virtual grid [0..virtual_res_x) x [0..virtual_res_y)
-		VirtualCoords rotated = applyRotation(virt_x, virt_y);
-
-		// 2) Physical chaining grid -> flattened linear chain [0..panels*panel_res_x) x [0..panel_res_y)
-		VirtualCoords chained = applyChain(rotated.x, rotated.y);
-
-		// 3) Per-panel electrical scan policy -> DMA buffer coordinates
-		const PanelGeometry geom{
-			panel_res_x, panel_res_y, virtual_res_x, virtual_res_y, vmodule_rows, vmodule_cols};
-		return policy_holder_.get().map(chained, geom);
+		return mapValidCoords(virt_x, virt_y);
 	}
 
 	const uint16_t panel_res_x;
@@ -806,6 +825,19 @@ private:
 	PANEL_CHAIN_TYPE runtime_chain_type_;
 	bool     dma_config_valid_ = true;
 
+	[[nodiscard]] inline Coords mapValidCoords(int16_t virt_x, int16_t virt_y) const noexcept {
+		// 1) Runtime rotation -> unrotated virtual grid [0..virtual_res_x) x [0..virtual_res_y)
+		Coords rotated = applyRotation(virt_x, virt_y);
+
+		// 2) Physical chaining grid -> flattened linear chain [0..panels*panel_res_x) x [0..panel_res_y)
+		Coords chained = applyChain(rotated.x, rotated.y);
+
+		// 3) Per-panel electrical scan policy -> DMA buffer coordinates
+		const PanelGeometry geom{
+			panel_res_x, panel_res_y, virtual_res_x, virtual_res_y, vmodule_rows, vmodule_cols};
+		return policy_holder_.get().map(chained, geom);
+	}
+
 	template <typename DrawFn>
 	inline void drawScaledPixel(int16_t x, int16_t y, DrawFn&& drawFn) const {
 		if (x < 0 || x >= static_cast<int32_t>(_scaled_res_x) ||
@@ -817,7 +849,7 @@ private:
 			const int16_t base_y = static_cast<int16_t>(y * ScaleFactor);
 			for (int dx = 0; dx < ScaleFactor; dx++) {
 				for (int dy = 0; dy < ScaleFactor; dy++) {
-					const VirtualCoords p = getCoords(
+					const Coords p = mapValidCoords(
 						static_cast<int16_t>(base_x + dx),
 						static_cast<int16_t>(base_y + dy));
 					if (p.x >= 0 && p.y >= 0) {
@@ -826,147 +858,157 @@ private:
 				}
 			}
 		} else {
-			const VirtualCoords p = getCoords(x, y);
+			const Coords p = mapValidCoords(x, y);
 			if (p.x >= 0 && p.y >= 0) {
 				drawFn(p.x, p.y);
 			}
 		}
 	}
 
-	[[nodiscard]] inline VirtualCoords applyRotation(int16_t x, int16_t y) const noexcept {
+	[[nodiscard]] inline Coords applyRotation(int16_t x, int16_t y) const noexcept {
 		switch (_rotate) {
 			case 1:
-				return VirtualCoords{y, static_cast<int16_t>(virtual_res_y - 1 - x)};
+				return Coords{y, static_cast<int16_t>(virtual_res_y - 1 - x)};
 			case 2:
-				return VirtualCoords{
+				return Coords{
 					static_cast<int16_t>(virtual_res_x - 1 - x),
 					static_cast<int16_t>(virtual_res_y - 1 - y)};
 			case 3:
-				return VirtualCoords{static_cast<int16_t>(virtual_res_x - 1 - y), x};
+				return Coords{static_cast<int16_t>(virtual_res_x - 1 - y), x};
 			default:
-				return VirtualCoords{x, y};
+				return Coords{x, y};
 		}
 	}
 
-	[[nodiscard]] inline VirtualCoords applyChainWithMode(int16_t virt_x, int16_t virt_y, PANEL_CHAIN_TYPE mode) const noexcept {
+	[[nodiscard]] inline Coords applyChainWithMode(int16_t virt_x, int16_t virt_y, PANEL_CHAIN_TYPE mode) const noexcept {
 		int row = virt_y / panel_res_y;
+		const int local_y = virt_y - (row * panel_res_y);
 		switch (mode) {
 			case CHAIN_TOP_RIGHT_DOWN:
 				if ((row & 1) == 1) {
-					return VirtualCoords{
+					return Coords{
 						static_cast<int16_t>(dma_max_x - virt_x - (row * virtual_res_x)),
-						static_cast<int16_t>(panel_res_y - 1 - (virt_y % panel_res_y))};
+						static_cast<int16_t>(panel_res_y - 1 - local_y)};
 				}
-				return VirtualCoords{
+				return Coords{
 					static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-					static_cast<int16_t>(virt_y % panel_res_y)};
+					static_cast<int16_t>(local_y)};
 
 			case CHAIN_TOP_RIGHT_DOWN_ZZ:
 			case CHAIN_TOP_LEFT_DOWN_ZZ:
-				return VirtualCoords{
+				return Coords{
 					static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-					static_cast<int16_t>(virt_y % panel_res_y)};
+					static_cast<int16_t>(local_y)};
 
 			case CHAIN_TOP_LEFT_DOWN:
 				if ((row & 1) == 0) {
-					return VirtualCoords{
+					return Coords{
 						static_cast<int16_t>(dma_max_x - virt_x - (row * virtual_res_x)),
-						static_cast<int16_t>(panel_res_y - 1 - (virt_y % panel_res_y))};
+						static_cast<int16_t>(panel_res_y - 1 - local_y)};
 				}
-				return VirtualCoords{
+				return Coords{
 					static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-					static_cast<int16_t>(virt_y % panel_res_y)};
+					static_cast<int16_t>(local_y)};
 
 			case CHAIN_BOTTOM_LEFT_UP:
 				row = vmodule_rows - row - 1;
 				if ((row & 1) == 1) {
-					return VirtualCoords{
+					return Coords{
 						static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-						static_cast<int16_t>(virt_y % panel_res_y)};
+						static_cast<int16_t>(local_y)};
 				}
-				return VirtualCoords{
+				return Coords{
 					static_cast<int16_t>(dma_max_x - (row * virtual_res_x) - virt_x),
-					static_cast<int16_t>(panel_res_y - 1 - (virt_y % panel_res_y))};
+					static_cast<int16_t>(panel_res_y - 1 - local_y)};
 
 			case CHAIN_BOTTOM_LEFT_UP_ZZ:
 			case CHAIN_BOTTOM_RIGHT_UP_ZZ:
 				row = vmodule_rows - row - 1;
-				return VirtualCoords{
+				return Coords{
 					static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-					static_cast<int16_t>(virt_y % panel_res_y)};
+					static_cast<int16_t>(local_y)};
 
 			case CHAIN_BOTTOM_RIGHT_UP:
 				row = vmodule_rows - row - 1;
 				if ((row & 1) == 0) {
-					return VirtualCoords{
+					return Coords{
 						static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-						static_cast<int16_t>(virt_y % panel_res_y)};
+						static_cast<int16_t>(local_y)};
 				}
-				return VirtualCoords{
+				return Coords{
 					static_cast<int16_t>(dma_max_x - (row * virtual_res_x) - virt_x),
-					static_cast<int16_t>(panel_res_y - 1 - (virt_y % panel_res_y))};
+					static_cast<int16_t>(panel_res_y - 1 - local_y)};
 
 			case CHAIN_NONE:
 			default:
-				return VirtualCoords{virt_x, virt_y};
+				return Coords{virt_x, virt_y};
 		}
 	}
 
-	[[nodiscard]] inline VirtualCoords applyChain(int16_t virt_x, int16_t virt_y) const noexcept {
+	[[nodiscard]] inline Coords applyChain(int16_t virt_x, int16_t virt_y) const noexcept {
 		if constexpr (ChainScanType == CHAIN_RUNTIME) {
 			return applyChainWithMode(virt_x, virt_y, runtime_chain_type_);
 		} else if constexpr (ChainScanType == CHAIN_TOP_RIGHT_DOWN) {
 			const int row = virt_y / panel_res_y;
+			const int local_y = virt_y - (row * panel_res_y);
 			if ((row & 1) == 1) {
-				return VirtualCoords{
+				return Coords{
 					static_cast<int16_t>(dma_max_x - virt_x - (row * virtual_res_x)),
-					static_cast<int16_t>(panel_res_y - 1 - (virt_y % panel_res_y))};
+					static_cast<int16_t>(panel_res_y - 1 - local_y)};
 			}
-			return VirtualCoords{
+			return Coords{
 				static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-				static_cast<int16_t>(virt_y % panel_res_y)};
+				static_cast<int16_t>(local_y)};
 		} else if constexpr (ChainScanType == CHAIN_TOP_RIGHT_DOWN_ZZ || ChainScanType == CHAIN_TOP_LEFT_DOWN_ZZ) {
 			const int row = virt_y / panel_res_y;
-			return VirtualCoords{
+			const int local_y = virt_y - (row * panel_res_y);
+			return Coords{
 				static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-				static_cast<int16_t>(virt_y % panel_res_y)};
+				static_cast<int16_t>(local_y)};
 		} else if constexpr (ChainScanType == CHAIN_TOP_LEFT_DOWN) {
 			const int row = virt_y / panel_res_y;
+			const int local_y = virt_y - (row * panel_res_y);
 			if ((row & 1) == 0) {
-				return VirtualCoords{
+				return Coords{
 					static_cast<int16_t>(dma_max_x - virt_x - (row * virtual_res_x)),
-					static_cast<int16_t>(panel_res_y - 1 - (virt_y % panel_res_y))};
+					static_cast<int16_t>(panel_res_y - 1 - local_y)};
 			}
-			return VirtualCoords{
+			return Coords{
 				static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-				static_cast<int16_t>(virt_y % panel_res_y)};
+				static_cast<int16_t>(local_y)};
 		} else if constexpr (ChainScanType == CHAIN_BOTTOM_LEFT_UP) {
-			const int row = vmodule_rows - (virt_y / panel_res_y) - 1;
+			const int raw_row = virt_y / panel_res_y;
+			const int local_y = virt_y - (raw_row * panel_res_y);
+			const int row = vmodule_rows - raw_row - 1;
 			if ((row & 1) == 1) {
-				return VirtualCoords{
+				return Coords{
 					static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-					static_cast<int16_t>(virt_y % panel_res_y)};
+					static_cast<int16_t>(local_y)};
 			}
-			return VirtualCoords{
+			return Coords{
 				static_cast<int16_t>(dma_max_x - (row * virtual_res_x) - virt_x),
-				static_cast<int16_t>(panel_res_y - 1 - (virt_y % panel_res_y))};
+				static_cast<int16_t>(panel_res_y - 1 - local_y)};
 		} else if constexpr (ChainScanType == CHAIN_BOTTOM_LEFT_UP_ZZ || ChainScanType == CHAIN_BOTTOM_RIGHT_UP_ZZ) {
-			const int row = vmodule_rows - (virt_y / panel_res_y) - 1;
-			return VirtualCoords{
+			const int raw_row = virt_y / panel_res_y;
+			const int local_y = virt_y - (raw_row * panel_res_y);
+			const int row = vmodule_rows - raw_row - 1;
+			return Coords{
 				static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-				static_cast<int16_t>(virt_y % panel_res_y)};
+				static_cast<int16_t>(local_y)};
 		} else if constexpr (ChainScanType == CHAIN_BOTTOM_RIGHT_UP) {
-			const int row = vmodule_rows - (virt_y / panel_res_y) - 1;
+			const int raw_row = virt_y / panel_res_y;
+			const int local_y = virt_y - (raw_row * panel_res_y);
+			const int row = vmodule_rows - raw_row - 1;
 			if ((row & 1) == 0) {
-				return VirtualCoords{
+				return Coords{
 					static_cast<int16_t>(((vmodule_rows - (row + 1)) * virtual_res_x) + virt_x),
-					static_cast<int16_t>(virt_y % panel_res_y)};
+					static_cast<int16_t>(local_y)};
 			}
-			return VirtualCoords{
+			return Coords{
 				static_cast<int16_t>(dma_max_x - (row * virtual_res_x) - virt_x),
-				static_cast<int16_t>(panel_res_y - 1 - (virt_y % panel_res_y))};
+				static_cast<int16_t>(panel_res_y - 1 - local_y)};
 		} else { // CHAIN_NONE
-			return VirtualCoords{virt_x, virt_y};
+			return Coords{virt_x, virt_y};
 		}
 	}
 

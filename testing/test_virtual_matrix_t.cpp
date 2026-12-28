@@ -602,6 +602,32 @@ static void testMxConfigAndShorthandConstructors() {
 	}
 }
 
+#include "ESP32-VirtualMatrixPanel-I2S-DMA.h"
+
+static void testLegacyCoexistenceAndDrawPixel() {
+	// Verifies both headers compile cleanly in the same translation unit and
+	// tests hoisted RGB565->RGB888 forwarding + out-of-bounds clamping.
+	HUB75_I2S_CFG cfg(64, 32, 4);
+	MatrixPanel_I2S_DMA dma(cfg);
+	VirtualMatrixPanel legacy(dma, 2, 2, 64, 32, CHAIN_TOP_RIGHT_DOWN);
+	legacy.setZoomFactor(2);
+
+	dma.clearScreen();
+	const uint16_t red565 = MatrixPanel_I2S_DMA::color565(255, 0, 0);
+	legacy.drawPixel(0, 0, red565);
+	assert(dma.drawn.size() == 4);
+	for (const auto& px : dma.drawn) {
+		assert(px.x >= 0 && px.y >= 0);
+		assert(px.r == 255 && px.g == 0 && px.b == 0);
+	}
+
+	// Out-of-bounds negative / overflow coordinates must emit 0 writes
+	legacy.drawPixel(-5, -5, 0xFFFF);
+	legacy.drawPixelRGB888(-1, 0, 1, 2, 3);
+	legacy.drawPixelRGB888(500, 500, 1, 2, 3);
+	assert(dma.drawn.size() == 4);
+}
+
 int main() {
 	testDMAConfigValidation();
 	testMxConfigAndShorthandConstructors();
@@ -609,6 +635,7 @@ int main() {
 	testChainingAndRuntimeChain();
 	testRotationAndScaleFactorAndFinalPolicy();
 	testFlagSweeps();
+	testLegacyCoexistenceAndDrawPixel();
 
 	std::printf("PASS: all VirtualMatrixPanel_T host tests passed");
 #ifdef USE_GFX_LITE

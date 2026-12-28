@@ -91,21 +91,24 @@ void MatrixPanel_I2S_DMA::buildBrightnessLUT() {
     }
 }
 #else
-  // NO_CIE1931: linear scaling with rounding
+  // NO_CIE1931: linear scaling with rounding (identity fast-path for default 8-bit depth)
   #define DO_BRIGHTNESS_COMPENSATION()                                                               \
-    uint16_t red16   = red * 256u;                                                                   \
-    uint16_t green16 = green * 256u;                                                                 \
-    uint16_t blue16  = blue * 256u;                                                                  \
-                                                                                                     \
-    uint8_t shift_amount = 16 - m_cfg.getPixelColorDepthBits();                                      \
-    uint16_t rounding = (1 << (shift_amount - 1))-1;                                                 \
-    uint16_t max_val = (1 << m_cfg.getPixelColorDepthBits()) -1;                                     \
-    uint16_t red_val   = (red16 + rounding) >> shift_amount;                                         \
-    uint16_t green_val = (green16 + rounding) >> shift_amount;                                       \
-    uint16_t blue_val  = (blue16 + rounding) >> shift_amount;                                        \
-    red_val = red_val > max_val ? max_val : red_val;                                                 \
-    green_val = green_val > max_val ? max_val : green_val;                                           \
-    blue_val = blue_val > max_val ? max_val : blue_val;                                              
+    uint16_t red_val, green_val, blue_val;                                                           \
+    if (MASK_OFFSET == 8) {                                                                          \
+        red_val   = red;                                                                             \
+        green_val = green;                                                                           \
+        blue_val  = blue;                                                                            \
+    } else {                                                                                         \
+        const uint8_t shift_amount = MASK_OFFSET;                                                    \
+        const uint32_t rounding = (1u << (shift_amount - 1u)) - 1u;                                  \
+        const uint16_t max_val  = static_cast<uint16_t>((1u << (16u - shift_amount)) - 1u);          \
+        red_val   = static_cast<uint16_t>(((static_cast<uint32_t>(red)   << 8) + rounding) >> shift_amount); \
+        green_val = static_cast<uint16_t>(((static_cast<uint32_t>(green) << 8) + rounding) >> shift_amount); \
+        blue_val  = static_cast<uint16_t>(((static_cast<uint32_t>(blue)  << 8) + rounding) >> shift_amount); \
+        if (red_val   > max_val) red_val   = max_val;                                                \
+        if (green_val > max_val) green_val = max_val;                                                \
+        if (blue_val  > max_val) blue_val  = max_val;                                                \
+    }
 #endif
 
 // -----------------------------------------------------------------------------
@@ -332,6 +335,16 @@ void MatrixPanel_I2S_DMA::configureBusParallel16() {
 }
 
 bool MatrixPanel_I2S_DMA::setupDMA(const HUB75_I2S_CFG &_cfg) {
+    (void)_cfg;
+#if defined(ESP_PLATFORM)
+    if (!m_buffer_lock) {
+        m_buffer_lock = xSemaphoreCreateMutex();
+        if (!m_buffer_lock) {
+            ESP_LOGE("I2S-DMA", "Failed to allocate buffer synchronization mutex!");
+            return false;
+        }
+    }
+#endif
     int fbs_required = (m_cfg.double_buff) ? 2 : 1;
 
     // 1. Prepare configuration struct (pin mapping, clock speeds)
@@ -418,7 +431,8 @@ void IRAM_ATTR MatrixPanel_I2S_DMA::updateMatrixDMABuffer(uint16_t x_coord, uint
     ESP32_I2S_DMA_STORAGE_TYPE* base_ptr = rowStruct->data.get();
     const uint16_t stride = rowStruct->width;
 
-    uint8_t colour_depth_idx = m_cfg.getPixelColorDepthBits();
+    const uint8_t depth = m_cfg.getPixelColorDepthBits();
+    uint8_t colour_depth_idx = depth;
     do {
         --colour_depth_idx;
 
@@ -436,7 +450,8 @@ void IRAM_ATTR MatrixPanel_I2S_DMA::updateMatrixDMABuffer(uint16_t x_coord, uint
     } while (colour_depth_idx);
 
     if (!m_cfg.double_buff) {
-        DMA_CACHE_WRITEBACK(base_ptr, rowStruct->getColorDepthSize(false));
+        DMA_CACHE_WRITEBACK(base_ptr + x_coord,
+                            ((static_cast<size_t>(depth - 1) * stride) + 1) * sizeof(ESP32_I2S_DMA_STORAGE_TYPE));
     }
 }
 
@@ -445,37 +460,45 @@ void MatrixPanel_I2S_DMA::updateMatrixDMABuffer(uint8_t red, uint8_t green, uint
 
     DO_BRIGHTNESS_COMPENSATION()
 
-    for (uint8_t colour_depth_idx = 0; colour_depth_idx < m_cfg.getPixelColorDepthBits(); colour_depth_idx++) {
-        uint16_t RGB_output_bits = 0;
-        uint16_t mask = (1 << colour_depth_idx);
+    const uint8_t depth = m_cfg.getPixelColorDepthBits();
+    const bool is_zero  = ((red_val | green_val | blue_val) == 0);
+    const bool flush_immediately = !m_cfg.double_buff;
 
-        RGB_output_bits |= (bool)(blue_val & mask);
-        RGB_output_bits <<= 1;
-        RGB_output_bits |= (bool)(green_val & mask);
-        RGB_output_bits <<= 1;
-        RGB_output_bits |= (bool)(red_val & mask);
-
-        RGB_output_bits |= (RGB_output_bits << BITS_RGB2_OFFSET);
-
-        int matrix_frame_parallel_row = fb->rowBits.size();
-        do {
-            --matrix_frame_parallel_row;
-
-            ESP32_I2S_DMA_STORAGE_TYPE *p = getRowDataPtr(matrix_frame_parallel_row, colour_depth_idx);
-
-            int x_coord = fb->rowBits[matrix_frame_parallel_row]->width;
-            do {
-                --x_coord;
-                p[x_coord] &= BITMASK_RGB12_CLEAR;
-                p[x_coord] |= RGB_output_bits;
-            } while (x_coord);
-        } while (matrix_frame_parallel_row);
+    uint16_t plane_bits[PIXEL_COLOR_DEPTH_BITS_MAX];
+    if (!is_zero) {
+        for (uint8_t c = 0; c < depth; ++c) {
+            const uint16_t bits = static_cast<uint16_t>(
+                (((blue_val  >> c) & 1U) << 2) |
+                (((green_val >> c) & 1U) << 1) |
+                 ((red_val   >> c) & 1U));
+            plane_bits[c] = static_cast<uint16_t>(bits | (bits << BITS_RGB2_OFFSET));
+        }
     }
 
-    // In single-buffer mode, flush each modified row once (instead of per-pixel).
-    // In double-buffer mode, flipDMABuffer() flushes the back buffer prior to DMA handover.
-    if (!m_cfg.double_buff) {
-        flushFrameBufferCache(fb);
+    // Iterate row-major so each contiguous rowBitStruct allocation is written
+    // linearly in one cache-friendly pass (and flushed while still hot in cache).
+    for (const auto& row : fb->rowBits) {
+        ESP32_I2S_DMA_STORAGE_TYPE *base = row->data.get();
+        const size_t width = row->width;
+
+        if (is_zero) {
+            const size_t total = width * depth;
+            for (size_t i = 0; i < total; ++i) {
+                base[i] &= BITMASK_RGB12_CLEAR;
+            }
+        } else {
+            for (uint8_t c = 0; c < depth; ++c) {
+                const uint16_t bits = plane_bits[c];
+                ESP32_I2S_DMA_STORAGE_TYPE *p = base + (c * width);
+                for (size_t x = 0; x < width; ++x) {
+                    p[x] = (p[x] & BITMASK_RGB12_CLEAR) | bits;
+                }
+            }
+        }
+
+        if (flush_immediately) {
+            DMA_CACHE_WRITEBACK(base, row->getColorDepthSize(false));
+        }
     }
 }
 
@@ -720,7 +743,9 @@ bool MatrixPanel_I2S_DMA::begin() {
     }
 
     resetbuffers();
-    flipDMABuffer();
+    if (m_cfg.double_buff) {
+        flipDMABuffer();
+    }
 
     // Start hardware transmission
     dma_bus.dma_transfer_start();
@@ -797,47 +822,43 @@ void MatrixPanel_I2S_DMA::vlineDMA(int16_t x_coord, int16_t y_coord, int16_t l, 
 
     x_coord = ESP32_TX_FIFO_POSITION_ADJUST(x_coord);
     const bool flush_immediately = !m_cfg.double_buff;
+    const uint8_t depth = m_cfg.getPixelColorDepthBits();
+    const int16_t y_end = y_coord + l;
 
-    uint8_t colour_depth_idx = m_cfg.getPixelColorDepthBits();
-    do {
-        --colour_depth_idx;
+    uint16_t plane_bits[PIXEL_COLOR_DEPTH_BITS_MAX];
+    for (uint8_t c = 0; c < depth; ++c) {
+        plane_bits[c] = static_cast<uint16_t>(
+            (((blue_val  >> c) & 1U) << 2) |
+            (((green_val >> c) & 1U) << 1) |
+             ((red_val   >> c) & 1U));
+    }
 
-        uint16_t mask = (1 << colour_depth_idx);
-        uint16_t RGB_output_bits = 0;
-
-        RGB_output_bits |= (bool)(blue_val & mask);
-        RGB_output_bits <<= 1;
-        RGB_output_bits |= (bool)(green_val & mask);
-        RGB_output_bits <<= 1;
-        RGB_output_bits |= (bool)(red_val & mask);
-
-        int16_t _l = 0;
-        int16_t _y = y_coord;
+    for (int16_t _y = y_coord; _y < y_end; ++_y) {
+        int16_t calc_y = _y;
         uint16_t _colourbitclear = BITMASK_RGB1_CLEAR;
+        uint16_t _colourbitoffset = 0;
 
-        do {
-            uint16_t current_rgb_bits = RGB_output_bits;
-            int16_t calc_y = _y;
+        if (calc_y >= ROWS_PER_FRAME) {
+            calc_y -= ROWS_PER_FRAME;
+            _colourbitclear = BITMASK_RGB2_CLEAR;
+            _colourbitoffset = BITS_RGB2_OFFSET;
+        }
 
-            if (calc_y >= ROWS_PER_FRAME) {
-                calc_y -= ROWS_PER_FRAME;
-                _colourbitclear = BITMASK_RGB2_CLEAR;
-                current_rgb_bits <<= BITS_RGB2_OFFSET;
-            } else {
-                _colourbitclear = BITMASK_RGB1_CLEAR;
-            }
+        auto& rowStruct = fb->rowBits[calc_y];
+        ESP32_I2S_DMA_STORAGE_TYPE *base_ptr = rowStruct->data.get();
+        const size_t stride = rowStruct->width;
 
-            ESP32_I2S_DMA_STORAGE_TYPE *p = fb->rowBits[calc_y]->getDataPtr(colour_depth_idx);
+        for (uint8_t c = 0; c < depth; ++c) {
+            ESP32_I2S_DMA_STORAGE_TYPE *p = base_ptr + (c * stride);
+            p[x_coord] = (p[x_coord] & _colourbitclear) | static_cast<uint16_t>(plane_bits[c] << _colourbitoffset);
+        }
 
-            p[x_coord] &= _colourbitclear;
-            p[x_coord] |= current_rgb_bits;
-
-            if (flush_immediately) {
-                DMA_CACHE_WRITEBACK(&p[x_coord], sizeof(ESP32_I2S_DMA_STORAGE_TYPE));
-            }
-            ++_y;
-        } while (++_l != l);
-    } while (colour_depth_idx);
+        // If this same parallel row will be updated again in the lower half, defer writeback until then.
+        if (flush_immediately && !(_y < ROWS_PER_FRAME && (_y + ROWS_PER_FRAME) < y_end)) {
+            DMA_CACHE_WRITEBACK(base_ptr + x_coord,
+                                ((static_cast<size_t>(depth - 1) * stride) + 1) * sizeof(ESP32_I2S_DMA_STORAGE_TYPE));
+        }
+    }
 }
 
 void MatrixPanel_I2S_DMA::fillRectDMA(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t r, uint8_t g, uint8_t b) {

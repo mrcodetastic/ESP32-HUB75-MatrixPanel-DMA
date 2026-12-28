@@ -18,6 +18,14 @@ if(${target} STREQUAL "esp32s3")
   if (NOT esp_lcd IN_LIST build_dependencies)
     list(APPEND build_dependencies esp_lcd)
   endif()
+elseif(${target} STREQUAL "esp32p4" OR ${target} STREQUAL "esp32s31")
+  list(APPEND extra_srcs src/platforms/esp32p4/esp32_parlio_parallel_dma.cpp)
+
+  foreach(p4_dep IN ITEMS esp_mm esp_driver_parlio esp_driver_gpio)
+    if (NOT ${p4_dep} IN_LIST build_dependencies)
+      list(APPEND build_dependencies ${p4_dep})
+    endif()
+  endforeach()
 endif()
 
 idf_component_register(SRCS "src/platforms/esp32/esp32_i2s_parallel_dma.cpp" "src/ESP32-HUB75-MatrixPanel-I2S-DMA.cpp" "src/ESP32-HUB75-MatrixPanel-leddrivers.cpp" ${extra_srcs}
@@ -30,6 +38,9 @@ idf_component_register(SRCS "src/platforms/esp32/esp32_i2s_parallel_dma.cpp" "sr
 # in the "Processing" stage. So if dependencies are going to be loaded based on certain CONFIG_* variables we must
 # use `target_link_libraries` instead. This is the method used by Arduino's CMakeLists.txt file.
 idf_build_get_property(components BUILD_COMPONENTS)
+if((${target} STREQUAL "esp32p4" OR ${target} STREQUAL "esp32s31") AND ("esp_driver_dma" IN_LIST components))
+  list(APPEND build_dependencies esp_driver_dma)
+endif()
 foreach(component_name IN LISTS build_dependencies)
   if (NOT ${component_name} IN_LIST components)
     message(FATAL_ERROR "Missing component: ${component_name}")

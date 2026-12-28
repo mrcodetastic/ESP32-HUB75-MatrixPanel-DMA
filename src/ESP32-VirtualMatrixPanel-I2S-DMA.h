@@ -37,17 +37,22 @@
 
 #pragma message("Feel free to try using VirtualMatrixPanel_T instead (include 'ESP32-HUB75-VirtualMatrixPanel_T.hpp'), as it is newer, or feel free to keep using VirtualMatrixPanel.")
 
-struct VirtualCoords
+struct LegacyVirtualCoords
 {
     int16_t x;
     int16_t y;
     int16_t virt_row; // chain of panels row
     int16_t virt_col; // chain of panels col
 
-    VirtualCoords() : x(0), y(0)
+    LegacyVirtualCoords() : x(0), y(0), virt_row(0), virt_col(0)
     {
     }
 };
+
+#ifndef HUB75_VIRTUAL_COORDS_DEFINED
+#define HUB75_VIRTUAL_COORDS_DEFINED 1
+using VirtualCoords = LegacyVirtualCoords;
+#endif
 
 enum PANEL_SCAN_RATE
 {
@@ -60,6 +65,8 @@ enum PANEL_SCAN_RATE
     FOUR_SCAN_40PX_HIGH
 };
 
+#ifndef HUB75_PANEL_CHAIN_TYPE_DEFINED
+#define HUB75_PANEL_CHAIN_TYPE_DEFINED 1
 // Chaining approach... From the perspective of the DISPLAY / LED side of the chain of panels.
 enum PANEL_CHAIN_TYPE
 {
@@ -71,8 +78,10 @@ enum PANEL_CHAIN_TYPE
     CHAIN_TOP_LEFT_DOWN_ZZ, /// ZigZag chaining. Might need a big ass cable to do this, all panels right way up.
     CHAIN_TOP_RIGHT_DOWN_ZZ,
     CHAIN_BOTTOM_RIGHT_UP_ZZ,
-    CHAIN_BOTTOM_LEFT_UP_ZZ
+    CHAIN_BOTTOM_LEFT_UP_ZZ,
+    CHAIN_RUNTIME
 };
+#endif
 
 
 
@@ -153,8 +162,9 @@ public:
     void setPhysicalPanelScanRate(PANEL_SCAN_RATE rate, uint8_t pixel_base);
 	void setZoomFactor(int scale);
 
-    virtual VirtualCoords getCoords(int16_t x, int16_t y);
-    VirtualCoords coords;
+    using Coords = LegacyVirtualCoords;
+    virtual Coords getCoords(int16_t x, int16_t y);
+    Coords coords;
     uint8_t panelResX;
     uint8_t panelResY;
     uint8_t panel_pixel_base;
@@ -188,7 +198,7 @@ private:
  * Updates the private class member variable 'coords', so no need to use the return value.
  * Not thread safe, but not a concern for ESP32 sketch anyway... I think.
  */
-inline VirtualCoords VirtualMatrixPanel::getCoords(int16_t virt_x, int16_t virt_y)
+inline VirtualMatrixPanel::Coords VirtualMatrixPanel::getCoords(int16_t virt_x, int16_t virt_y)
 {
 	
 #if !defined NO_GFX
@@ -383,8 +393,9 @@ inline VirtualCoords VirtualMatrixPanel::getCoords(int16_t virt_x, int16_t virt_
         case FOUR_SCAN_64PX_HIGH:
             // https://github.com/mrfaptastic/ESP32-HUB75-MatrixPanel-DMA/issues/345#issuecomment-1510401192
             if ((virt_y & 8) != ((virt_y & 16) >> 1))
-                virt_y = (virt_y & 0b11000) ^ 0b11000 + (virt_y & 0b11100111);
+                virt_y = ((virt_y & 0b11000) ^ 0b11000) + (virt_y & 0b11100111);
             // no break, rest of code is the same for 64 and 32px high screens
+            [[fallthrough]];
         case FOUR_SCAN_32PX_HIGH:
             /* Convert Real World 'VirtualMatrixPanel' co-ordinates (i.e. Real World pixel you're looking at
                on the panel or chain of panels, per the chaining configuration) to a 1/8 panels
@@ -439,25 +450,29 @@ inline VirtualCoords VirtualMatrixPanel::getCoords(int16_t virt_x, int16_t virt_
 
 inline void VirtualMatrixPanel::drawPixel(int16_t x, int16_t y, uint16_t color)
 { // adafruit virtual void override
+	uint8_t r, g, b;
+	MatrixPanel_I2S_DMA::color565to888(color, r, g, b);
 
 	if (_scale_factor > 1) // only from 2 and beyond
 	{
 		int16_t scaled_x_start_pos = x * _scale_factor;
 		int16_t scaled_y_start_pos = y * _scale_factor;
 		
-		for (int16_t x = 0; x < _scale_factor; x++) {
-			for (int16_t y = 0; y < _scale_factor; y++) {	
-				VirtualCoords result = this->getCoords(scaled_x_start_pos+x, scaled_y_start_pos+y);
-				// Serial.printf("Requested virtual x,y coord (%d, %d), got phyical chain coord of (%d,%d)\n", x,y, coords.x, coords.y);
-				this->display->drawPixel(result.x, result.y, color);
+		for (int16_t dx = 0; dx < _scale_factor; dx++) {
+			for (int16_t dy = 0; dy < _scale_factor; dy++) {	
+				Coords result = this->getCoords(scaled_x_start_pos + dx, scaled_y_start_pos + dy);
+				if (result.x >= 0 && result.y >= 0) {
+					this->display->drawPixelRGB888(result.x, result.y, r, g, b);
+				}
 			}
 		}
 	}
 	else
 	{
 		this->getCoords(x, y);
-		// Serial.printf("Requested virtual x,y coord (%d, %d), got phyical chain coord of (%d,%d)\n", x,y, coords.x, coords.y);
-		this->display->drawPixel(coords.x, coords.y, color);	
+		if (coords.x >= 0 && coords.y >= 0) {
+			this->display->drawPixelRGB888(coords.x, coords.y, r, g, b);
+		}
 	}
 }
 
@@ -474,7 +489,9 @@ inline void VirtualMatrixPanel::fillScreenRGB888(uint8_t r, uint8_t g, uint8_t b
 inline void VirtualMatrixPanel::drawPixelRGB888(int16_t x, int16_t y, uint8_t r, uint8_t g, uint8_t b)
 {
     this->getCoords(x, y);
-    this->display->drawPixelRGB888(coords.x, coords.y, r, g, b);
+    if (coords.x >= 0 && coords.y >= 0) {
+        this->display->drawPixelRGB888(coords.x, coords.y, r, g, b);
+    }
 }
 
 #ifdef USE_GFX_LITE
@@ -482,7 +499,9 @@ inline void VirtualMatrixPanel::drawPixelRGB888(int16_t x, int16_t y, uint8_t r,
 inline void VirtualMatrixPanel::drawPixel(int16_t x, int16_t y, CRGB color)
 {
     this->getCoords(x, y);
-    this->display->drawPixel(coords.x, coords.y, color);
+    if (coords.x >= 0 && coords.y >= 0) {
+        this->display->drawPixel(coords.x, coords.y, color);
+    }
 }
 
 inline void VirtualMatrixPanel::fillScreen(CRGB color)
@@ -493,7 +512,7 @@ inline void VirtualMatrixPanel::fillScreen(CRGB color)
 
 inline void VirtualMatrixPanel::setRotation(uint8_t rotate)
 {
-  if(rotate < 4 && rotate >= 0)
+  if (rotate < 4)
     _rotate = rotate;
 
   // Change the _width and _height variables used by the underlying adafruit gfx library.
