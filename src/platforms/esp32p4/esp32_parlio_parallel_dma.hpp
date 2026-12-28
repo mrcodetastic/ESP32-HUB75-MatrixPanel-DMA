@@ -94,7 +94,7 @@ public:
     void set_dma_output_buffer(int buffer_id);
 
 private:
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     static bool IRAM_ATTR on_tx_eof(gdma_channel_handle_t chan, gdma_event_data_t *evt, void *user);
     intptr_t get_tail_desc_addr(gdma_link_list_handle_t list) const;
 #endif
@@ -128,7 +128,7 @@ private:
 
     SemaphoreHandle_t _dma_mutex    = nullptr;
     portMUX_TYPE      _state_lock   = portMUX_INITIALIZER_UNLOCKED;
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     SemaphoreHandle_t _flip_done    = nullptr;
     intptr_t          _pending_tail = 0;
 #endif

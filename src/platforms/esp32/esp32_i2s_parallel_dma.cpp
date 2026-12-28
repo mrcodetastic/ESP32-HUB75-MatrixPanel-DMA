@@ -110,7 +110,7 @@ void Bus_Parallel16::config(const config_t& cfg)
 Bus_Parallel16::~Bus_Parallel16()
 {
     release();
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     if (_intr_handle) {
       esp_intr_free(_intr_handle);
       _intr_handle = nullptr;
@@ -139,7 +139,7 @@ bool Bus_Parallel16::init(void)
     }   
 
     if (!_dma_mutex) _dma_mutex = xSemaphoreCreateMutex();
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     if (!_flip_done) _flip_done = xSemaphoreCreateBinary();
     if (!_dma_mutex || !_flip_done) {
 #else
@@ -345,7 +345,7 @@ bool Bus_Parallel16::init(void)
     dev->int_ena.val = 0;
     dev->int_clr.val = ~0U;
 
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     if (!_intr_handle) {
 #if defined (CONFIG_IDF_TARGET_ESP32S2)
       const int intr_src = ETS_I2S0_INTR_SOURCE;
@@ -517,7 +517,7 @@ void Bus_Parallel16::dma_transfer_stop()
     }
     portENTER_CRITICAL(&_state_lock);
     _running = false;
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     if (_pending_tail) {
       _pending_tail = nullptr;
       xSemaphoreGive(_flip_done);
@@ -529,7 +529,7 @@ void Bus_Parallel16::dma_transfer_stop()
 
 /**
  * @brief Selects the circular DMA chain for the requested output buffer.
- *        Unless NO_FLIP_VSYNC_WAIT is defined, blocks until the hardware
+ *        Unless NO_FLIP_BUFFER_WAIT is defined, blocks until the hardware
  *        finishes a full sweep of the target chain (matching ESP32-S3).
  */
 void Bus_Parallel16::set_dma_output_buffer(int buffer_id)
@@ -541,12 +541,12 @@ void Bus_Parallel16::set_dma_output_buffer(int buffer_id)
     auto *previous = (buffer_id == 1) ? _dmadesc_a : _dmadesc_b;
     auto *target_tail = &target[_dmadesc_last];
 
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     while (xSemaphoreTake(_flip_done, 0) == pdTRUE) {}
 #endif
 
     portENTER_CRITICAL(&_state_lock);
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     const bool wait = _running && _active_head != target;
 #endif
     _active_head = target;
@@ -556,7 +556,7 @@ void Bus_Parallel16::set_dma_output_buffer(int buffer_id)
     __atomic_store_n(&previous[_dmadesc_last].qe.stqe_next, target, __ATOMIC_RELEASE);
     __sync_synchronize();
 
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     if (wait) {
       _pending_tail = target_tail;
       _dev->int_clr.out_eof = 1;
@@ -566,14 +566,14 @@ void Bus_Parallel16::set_dma_output_buffer(int buffer_id)
     portEXIT_CRITICAL(&_state_lock);
     xSemaphoreGive(_dma_mutex);
 
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     if (wait) {
       while (xSemaphoreTake(_flip_done, portMAX_DELAY) != pdTRUE) {}
     }
 #endif
 }
 
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
 void IRAM_ATTR Bus_Parallel16::on_i2s_eof_isr(void* arg)
 {
     auto *self = static_cast<Bus_Parallel16*>(arg);

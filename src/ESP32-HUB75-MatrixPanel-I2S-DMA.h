@@ -57,7 +57,7 @@
 // #define NO_CIE1931
 
 /* Do NOT block in flipDMABuffer() waiting for DMA frame-end (VSYNC/EOF) handover */
-// #define NO_FLIP_VSYNC_WAIT
+// #define NO_FLIP_BUFFER_WAIT
 
 /* Physical / Chained HUB75 RGB panel pixel WIDTH and HEIGHT.
  *
@@ -462,7 +462,7 @@ public:
     // Drawing and flipping have a single task owner. By default across all
     // backends (ESP32, S2, S3, P4/S31), a running flip blocks until DMA finishes
     // transitioning onto the new chain so the old framebuffer is safe to draw
-    // into without tearing. Define -DNO_FLIP_VSYNC_WAIT to return immediately
+    // into without tearing. Define -DNO_FLIP_BUFFER_WAIT to return immediately
     // after relinking descriptors (legacy non-blocking behavior). Do not call
     // from an ISR.
     inline void flipDMABuffer() {

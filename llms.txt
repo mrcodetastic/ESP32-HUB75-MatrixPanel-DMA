@@ -141,7 +141,7 @@ Default `E_PIN` is `-1` on all targets; you **must** assign a valid output GPIO 
 - `-DFORCE_COLOR_DEPTH` — Prevent automatic color-depth reduction on large chains (may flicker).
 - `-DSPIRAM_DMA_BUFFER` — **ESP32-S3 with Octal PSRAM only** (not Quad PSRAM). Stores DMA framebuffers in PSRAM; automatically enables a GDMA stall-recovery watchdog (`hub75_dma_wd`).
 - `-DNO_S3_PSRAM_WATCHDOG` — Disables `hub75_dma_wd` (saves 3 KB stack/polling, but removes flash-write/OTA stall recovery).
-- `-DNO_FLIP_VSYNC_WAIT` — Disables the blocking frame-end (EOF / VSYNC) wait in `flipDMABuffer()` on all SoCs (ESP32, S2, S3, P4/S31), returning immediately after relinking DMA descriptors and omitting flip-wait EOF interrupts (unless needed by the S3 PSRAM watchdog); caller must pace draws to avoid tearing.
+- `-DNO_FLIP_BUFFER_WAIT` — Disables the blocking frame-end (EOF / VSYNC) wait in `flipDMABuffer()` on all SoCs (ESP32, S2, S3, P4/S31), returning immediately after relinking DMA descriptors and omitting flip-wait EOF interrupts (unless needed by the S3 PSRAM watchdog); caller must pace draws to avoid tearing.
 - `-DPIXEL_COLOR_DEPTH_BITS=6` — Compile-time default color depth (`2..12`); can also be set at runtime via `mxconfig.setPixelColorDepthBits()`.
 - `-DCORE_DEBUG_LEVEL=3` — Enables `ESP_LOG*` diagnostics for DMA RAM allocation, refresh rate, and BCM setup.
 

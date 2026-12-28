@@ -172,7 +172,7 @@
 
   private:
 
-#if !defined(NO_FLIP_VSYNC_WAIT) || defined(HUB75_S3_PSRAM_WATCHDOG)
+#if !defined(NO_FLIP_BUFFER_WAIT) || defined(HUB75_S3_PSRAM_WATCHDOG)
     static bool IRAM_ATTR on_tx_eof(gdma_channel_handle_t chan, gdma_event_data_t *evt, void *user);
 #endif
 #if defined(HUB75_S3_PSRAM_WATCHDOG)
@@ -201,12 +201,12 @@
     // release this mutex so stop/recovery can make progress. Drawing/flipping
     // is single-producer; release/destruction requires exclusive ownership.
     SemaphoreHandle_t _dma_mutex = nullptr;
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     SemaphoreHandle_t _flip_done = nullptr;
 #endif
     portMUX_TYPE _state_lock = portMUX_INITIALIZER_UNLOCKED;
     // ISR/task shared state: all accesses protected by _state_lock.
-#if !defined(NO_FLIP_VSYNC_WAIT)
+#if !defined(NO_FLIP_BUFFER_WAIT)
     HUB75_DMA_DESCRIPTOR_T* _pending_tail = nullptr;
 #endif
     uint32_t _eof_count = 0;
