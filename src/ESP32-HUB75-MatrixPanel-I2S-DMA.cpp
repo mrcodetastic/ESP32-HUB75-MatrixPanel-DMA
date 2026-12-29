@@ -862,6 +862,9 @@ void MatrixPanel_I2S_DMA::vlineDMA(int16_t x_coord, int16_t y_coord, int16_t l, 
 }
 
 void MatrixPanel_I2S_DMA::fillRectDMA(int16_t x, int16_t y, int16_t w, int16_t h, uint8_t r, uint8_t g, uint8_t b) {
+    // Nothing to draw. The loops below only stop when the counter reaches exactly 0.
+    if (w < 1 || h < 1) return;
+
     if (h > 2 * w) {
         do {
             --w;
