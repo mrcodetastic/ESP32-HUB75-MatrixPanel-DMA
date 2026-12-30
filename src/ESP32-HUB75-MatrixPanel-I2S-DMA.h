@@ -396,6 +396,7 @@ public:
 
 #ifndef NO_FAST_FUNCTIONS
     virtual void drawFastVLine(int16_t x, int16_t y, int16_t h, uint16_t color)  {
+        if (h == 0) return;
         uint8_t r, g, b;
         color565to888(color, r, g, b);
         int16_t w = 1;
@@ -405,6 +406,7 @@ public:
     }
 
     virtual inline void drawFastVLine(int16_t x, int16_t y, int16_t h, uint8_t r, uint8_t g, uint8_t b) {
+        if (h == 0) return;
         int16_t w = 1;
         transform(x, y, w, h);
         if (h > w) vlineDMA(x, y, h, r, g, b);
@@ -412,6 +414,7 @@ public:
     }
 
     virtual void drawFastHLine(int16_t x, int16_t y, int16_t w, uint16_t color)  {
+        if (w == 0) return;
         uint8_t r, g, b;
         color565to888(color, r, g, b);
         int16_t h = 1;
@@ -421,6 +424,7 @@ public:
     }
 
     virtual inline void drawFastHLine(int16_t x, int16_t y, int16_t w, uint8_t r, uint8_t g, uint8_t b) {
+        if (w == 0) return;
         int16_t h = 1;
         transform(x, y, w, h);
         if (h > w) vlineDMA(x, y, h, r, g, b);
