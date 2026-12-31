@@ -252,12 +252,12 @@
 #if !defined(NO_FLIP_BUFFER_WAIT) || defined(HUB75_S3_PSRAM_WATCHDOG)
     // SRAM double buffering needs EOF confirmation too (unless NO_FLIP_BUFFER_WAIT
     // is defined), and the PSRAM watchdog relies on EOF heartbeats.
-    static gdma_tx_event_callbacks_t tx_cbs = {
-      .on_trans_eof = on_tx_eof,
+    static gdma_tx_event_callbacks_t tx_cbs = {};
+    tx_cbs.on_trans_eof = on_tx_eof;
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 4, 0) && defined(HUB75_S3_PSRAM_WATCHDOG)
-      .on_descr_err = on_tx_descr_err,
+    tx_cbs.on_descr_err = on_tx_descr_err;
 #endif
-    };
+
     esp_err_t cb_err = gdma_register_tx_event_callbacks(dma_chan, &tx_cbs, this);
     if (cb_err != ESP_OK) {
       ESP_LOGE(TAG, "Failed to register GDMA TX event callbacks: %s", esp_err_to_name(cb_err));
